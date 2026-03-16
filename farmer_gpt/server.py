@@ -11,11 +11,24 @@ from pydantic import BaseModel, Field
 
 from farmer_gpt.lang import detect_primary_language, language_name
 from farmer_gpt.prompts import FARMER_SYSTEM_PROMPT
-from farmer_gpt.speech import SttResult, stt_from_wav_bytes, tts_to_wav_bytes, wav_bytes_to_data_url
 
 
 OLLAMA_URL = os.getenv("FARMER_GPT_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 MODEL = os.getenv("FARMER_GPT_MODEL", "qwen2.5:7b-instruct")
+
+
+VOICE_ENABLED = os.getenv("FARMER_GPT_ENABLE_VOICE", "1") not in {"0", "false", "False", "no", "NO"}
+
+
+def _voice_available() -> bool:
+    if not VOICE_ENABLED:
+        return False
+    try:
+        import farmer_gpt.speech  # noqa: F401
+
+        return True
+    except Exception:
+        return False
 
 
 class ChatMessage(BaseModel):
@@ -340,11 +353,18 @@ def index() -> str:
         }
       }
 
-      talkBtn.addEventListener('mousedown', () => startRecording().catch(err => addBubble('Mic error: ' + err.message, 'assistant')));
-      talkBtn.addEventListener('mouseup', () => stopRecordingAndSend());
-      talkBtn.addEventListener('mouseleave', () => { if (recording) stopRecordingAndSend(); });
-      talkBtn.addEventListener('touchstart', (e) => { e.preventDefault(); startRecording().catch(err => addBubble('Mic error: ' + err.message, 'assistant')); });
-      talkBtn.addEventListener('touchend', (e) => { e.preventDefault(); stopRecordingAndSend(); });
+      // Voice is optional in serverless environments; hide the button if disabled.
+      fetch('/api/capabilities').then(r => r.json()).then(c => {
+        if (!c.voice) {
+          talkBtn.style.display = 'none';
+          return;
+        }
+        talkBtn.addEventListener('mousedown', () => startRecording().catch(err => addBubble('Mic error: ' + err.message, 'assistant')));
+        talkBtn.addEventListener('mouseup', () => stopRecordingAndSend());
+        talkBtn.addEventListener('mouseleave', () => { if (recording) stopRecordingAndSend(); });
+        talkBtn.addEventListener('touchstart', (e) => { e.preventDefault(); startRecording().catch(err => addBubble('Mic error: ' + err.message, 'assistant')); });
+        talkBtn.addEventListener('touchend', (e) => { e.preventDefault(); stopRecordingAndSend(); });
+      }).catch(() => { talkBtn.style.display = 'none'; });
     </script>
   </body>
 </html>"""
@@ -360,6 +380,11 @@ def health() -> Dict[str, Any]:
         ok = False
         version = {"error": str(e)}
     return {"ok": ok, "ollama_url": OLLAMA_URL, "model": MODEL, "ollama": version}
+
+
+@app.get("/api/capabilities")
+def capabilities() -> Dict[str, Any]:
+    return {"voice": _voice_available()}
 
 
 @app.post("/api/chat", response_model=ChatResponse)
@@ -400,10 +425,15 @@ async def stt(request: Request) -> SttResponse:
     if not wav_bytes:
         raise HTTPException(status_code=400, detail="No audio received.")
 
+    if not _voice_available():
+        raise HTTPException(status_code=503, detail="Voice is disabled or speech dependencies are not installed.")
+
     # Heuristic: default to English; user can switch by speaking Telugu (models are separate).
     # For now, try Telugu first if the user typed Telugu last in chat history isn't available here.
     # We'll just do English by default, and if it returns empty, try Telugu.
     try:
+        from farmer_gpt.speech import stt_from_wav_bytes
+
         res = stt_from_wav_bytes(wav_bytes, "en")
         if not res.text:
             res = stt_from_wav_bytes(wav_bytes, "te")
@@ -430,8 +460,13 @@ def tts(req: TtsRequest) -> TtsResponse:
     if not text:
         raise HTTPException(status_code=400, detail="Text is empty.")
 
+    if not _voice_available():
+        raise HTTPException(status_code=503, detail="Voice is disabled or speech dependencies are not installed.")
+
     lang = "te" if req.language == "te" else "en"
     try:
+        from farmer_gpt.speech import tts_to_wav_bytes, wav_bytes_to_data_url
+
         wav_bytes = tts_to_wav_bytes(text, lang)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"TTS failed: {e}")

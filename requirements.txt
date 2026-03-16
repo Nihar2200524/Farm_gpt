@@ -1,6 +1,7 @@
 fastapi
-uvicorn[standard]
 requests
 langdetect
-vosk
-pyttsx3
+#
+# NOTE: Voice deps (vosk/pyttsx3) are intentionally NOT included here because
+# they often fail in serverless builds (e.g., Vercel). For local offline
+# voice-to-voice, install `requirements-voice.txt`.
